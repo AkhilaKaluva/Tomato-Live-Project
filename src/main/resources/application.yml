@@ -47,5 +47,5 @@ app:
   offer-timeout-seconds: ${OFFER_TIMEOUT_SECONDS:30}
   rider-offline-seconds: ${RIDER_OFFLINE_SECONDS:60}
   search-radius-km: ${SEARCH_RADIUS_KM:10.0}
-  rate-limit-per-minute: ${RATE_LIMIT_PER_MINUTE:600}
+  rate-limit-per-minute: ${RATE_LIMIT_PER_MINUTE:3000}
   gemini-api-key: ${GEMINI_API_KEY:}
