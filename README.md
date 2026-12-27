@@ -1,48 +1,48 @@
 # Tomato Live — Order Dispatch & Live Tracking Backend
 
-Spring Boot 3.4 (Java 21) backend for high-concurrency order dispatch, live rider location ingestion, SSE real-time tracking with ETA, HMAC-signed payment webhooks, and grounded AI support.
+Spring Boot 3.4 (Java 21) backend + interactive console for high-concurrency order dispatch, live rider location ingestion, SSE real-time tracking with ETA, HMAC-signed payment webhooks, and grounded AI support.
 
-## Architecture
+- **Live Console**: `/`
+- **Swagger / OpenAPI Docs**: `/docs`
+- **Architecture & Data Model**: [ARCHITECTURE.md](ARCHITECTURE.md)
 
-- **Order API (`order/`)**: Idempotent order creation (`Idempotency-Key` + DB unique constraint) and strict state machine (`PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED`, plus `CANCELLED` rules).
-- **Async Dispatch Worker (`dispatch/`)**: Decoupled from HTTP requests via `BlockingQueue` + `@TransactionalEventListener(AFTER_COMMIT)`. Offers `READY` orders to the nearest online rider with available capacity. Unaccepted offers expire after 30s and automatically roll over to the next rider.
-- **Location Store (`location/`)**: `RiderLocationStore` abstraction using **Redis GEO (`GEOADD` / `GEOSEARCH`) + 60s TTL keys** in production, with an in-memory fallback for local/test runs. Riders silent for >60s are automatically excluded as offline.
-- **Realtime Tracking (`tracking/`)**: Server-Sent Events (`GET /api/orders/{id}/track`) streaming live rider coordinates, order status, and recalculated ETA.
-- **Payment Webhook (`payment/`)**: `POST /api/payments/webhook` verifies `X-Signature: t=<unix>,v1=<hex HMAC-SHA256>` against raw body bytes, enforces a 300s replay window, and deduplicates events by `id`.
-- **AI Support (`support/`)**: `POST /api/support/ask` executes grounded tool calls (`getOrderSnapshot`, `classifyDelayReason`) against real order/location data (and optionally formats via Gemini `gemini-2.5-flash` when `GEMINI_API_KEY` is set) without ever inventing a status.
-- **Bonus Features**:
-  - **Route Batching**: Riders with `capacity >= 2` can carry multiple orders; `DispatchService` scores riders with a route-proximity bonus for nearby deliveries.
-  - **Surge-Aware Assignment**: Dynamically expands search radius under unassigned `READY` order backlog.
-  - **Rate Limiting**: `RateLimitFilter` with `X-RateLimit-Limit` and `X-RateLimit-Remaining` headers.
+## Setup & Environment
 
-## API & OpenAPI Docs
+1. Copy `.env.example` to `.env` (or set environment variables directly):
+   ```bash
+   cp .env.example .env
+   ```
+2. Run locally with PostgreSQL + Redis:
+   ```bash
+   docker compose up --build
+   ```
+3. Run the 200-order / 100-rider simulator:
+   ```bash
+   java scripts/Simulator.java http://localhost:8080
+   ```
 
-- **Swagger / OpenAPI UI**: `/docs`
-- **SSE Tracking**: `GET /api/orders/{id}/track` (pass `Authorization: Bearer <token>` or `?token=<jwt>` for browser `EventSource`)
-- **Eval Hooks** (enabled when `EVAL_HOOKS_ENABLED=true`):
-  - `POST /api/eval/actors`
-  - `GET /api/riders/{id}/offers`
-  - `POST /api/payments/webhook` (`PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test`)
+## Test Logins & Auth
 
-## Walkthrough Design Notes
+- **Quick Seed (Eval Hook)**: `POST /api/eval/actors` (enabled via `EVAL_HOOKS_ENABLED=true`) generates `CUSTOMER`, `RESTAURANT`, and `RIDER` IDs with ready-to-use JWTs.
+- **Manual Actor Creation**: `POST /api/auth/actors` creates an actor for any role (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`) and returns a JWT token.
+- **Webhook Secret**: `whsec_aiopen_r2_test` (`PAYMENT_WEBHOOK_SECRET`).
 
-1. **Preventing Double Assignment & Capacity Overflow**:
-   - `acceptOffer` runs in a single `@Transactional` boundary using atomic conditional SQL updates:
-     - `UPDATE orders SET rider_id = :riderId ... WHERE id = :orderId AND status = 'READY' AND rider_id IS NULL`
-     - `UPDATE actors SET active_orders = active_orders + 1 WHERE id = :riderId AND active_orders < capacity`
-   - If either returns `0` rows updated, the transaction rolls back and returns `409 Conflict`.
-2. **Late Offer Acceptance (After 30s Timeout)**:
-   - `acceptOffer` checks `offer.status == PENDING` and `offer.expiresAt > now`. Expired offers return `410 Gone`, and the scheduled scanner (`@Scheduled(fixedDelay = 2000)`) marks timed-out offers `EXPIRED` and re-enqueues the order for the next nearest rider.
-3. **Scaling Location Writes (5s Pings)**:
-   - Location pings write directly to Redis `GEOADD` (`O(log N)`) + `SETEX 60s` without touching PostgreSQL, and only broadcast SSE events to subscribers of the rider's active orders.
+## Feature Status
 
-## Running Locally
+| Feature | Status | Notes |
+|---|---|---|
+| M1 Auth, Roles, Validation, `/docs` | Done | Stateless JWT, `@Valid`, unified `ApiError` |
+| M2 Order State Machine & Idempotency | Done | `Idempotency-Key` + DB unique constraint |
+| M3 Rider Locations & 60s Offline | Done | Redis GEO + 60s TTL (in-memory fallback) |
+| M4 Async Dispatch & Concurrency Safety | Done | `BlockingQueue` + atomic SQL + 30s timeout |
+| M5 Live SSE Tracking & ETA | Done | `GET /api/orders/{id}/track` |
+| M6 Signed Payment Webhook | Done | Raw-body HMAC-SHA256, 300s replay window, idempotent |
+| M7 Grounded AI Support | Done | `POST /api/support/ask` via tool calls + delay classifier |
+| G1 Integration & Race Tests | Done | `TomatoLiveIntegrationTest` (3/3 passing) |
+| G2 200-Order / 100-Rider Simulator | Done | `scripts/Simulator.java` |
+| Bonus: Batching, Surge, Rate Limit | Done | Route-corridor scoring, surge radius, `RateLimitFilter` |
 
-```bash
-docker compose up --build
-```
+## AI Usage Log
 
-Run the 200-order / 100-rider simulator:
-```bash
-java scripts/Simulator.java http://localhost:8080
-```
+- Used an AI coding assistant (Antigravity) to scaffold the Spring Boot 3.4 modular structure, JPA entities, HMAC webhook verification, SSE tracking service, integration tests, and the single-page dispatch console (`src/main/resources/static/index.html`).
+- All generated code was reviewed, compiled, and verified against integration tests (`mvn test` via Docker) and live end-to-end API smoke tests on Render.
