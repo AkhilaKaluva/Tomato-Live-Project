@@ -81,14 +81,18 @@ public class DispatchService {
                 .stream()
                 .collect(Collectors.toMap(Actor::getId, a -> a));
 
-        // Score candidates: nearest available rider, with route-batching bonus if already carrying an order on a nearby route
+        // Score candidates: nearest available rider not yet offered, with route-batching bonus
         Optional<RiderLocationStore.RiderDistance> best = nearby.stream()
                 .filter(rd -> !alreadyOfferedRiders.contains(rd.riderId()))
-                .filter(rd -> {
-                    Actor rider = riderMap.get(rd.riderId());
-                    return rider != null && rider.getRole() == Role.RIDER && rider.getActiveOrders() < rider.getCapacity();
-                })
+                .filter(rd -> isEligibleRider(riderMap.get(rd.riderId())))
                 .min(Comparator.comparingDouble(rd -> scoreCandidate(rd, riderMap.get(rd.riderId()), order)));
+
+        // If all nearby riders were already offered and timed out, allow a fresh round
+        if (best.isEmpty()) {
+            best = nearby.stream()
+                    .filter(rd -> isEligibleRider(riderMap.get(rd.riderId())))
+                    .min(Comparator.comparingDouble(rd -> scoreCandidate(rd, riderMap.get(rd.riderId()), order)));
+        }
 
         if (best.isEmpty()) {
             return;
@@ -103,6 +107,10 @@ public class DispatchService {
                 now.plusSeconds(properties.offerTimeoutSeconds())
         );
         offerRepository.save(offer);
+    }
+
+    private boolean isEligibleRider(Actor rider) {
+        return rider != null && rider.getRole() == Role.RIDER && rider.getActiveOrders() < rider.getCapacity();
     }
 
     private double scoreCandidate(RiderLocationStore.RiderDistance rd, Actor rider, Order newOrder) {
